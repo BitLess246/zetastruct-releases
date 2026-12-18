@@ -1,0 +1,77 @@
+# Posts each published desktop release to the ZetaStruct Facebook page.
+# The post builder lives in the private civilEngineering repo
+# (scripts/release-post/README.md explains the text and pictures).
+#
+# Builds the post on every release. Posts to Facebook only when the repo
+# variable FB_RELEASE_POSTS_ENABLED is "true" (or a manual run asks to).
+name: Facebook release post
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, for example v2.1.2
+        required: true
+      publish:
+        description: Post to Facebook (needs FB_RELEASE_POSTS_ENABLED=true)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write # adds the "posted" marker to the release notes
+
+concurrency:
+  group: facebook-release-post-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  post:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the app repo
+        uses: actions/checkout@v4
+        with:
+          repository: BitLess246/civilEngineering
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          ref: main
+          fetch-depth: 0
+          filter: blob:none
+          path: source
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install the post builder
+        working-directory: source/scripts/release-post
+        run: npm install --no-audit --no-fund
+
+      - name: Build the post (and publish when turned on)
+        working-directory: source/scripts/release-post
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          WANT_PUBLISH: ${{ github.event_name == 'release' || inputs.publish }}
+          ENABLED: ${{ vars.FB_RELEASE_POSTS_ENABLED }}
+          GITHUB_TOKEN: ${{ github.token }}
+          FB_PAGE_ID: ${{ vars.FB_PAGE_ID }}
+          FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+        run: |
+          args=(--tag "$TAG" --repo-dir ../.. --releases-repo "$GITHUB_REPOSITORY" --out "$RUNNER_TEMP/post")
+          if [ "$WANT_PUBLISH" = "true" ] && [ "$ENABLED" = "true" ]; then
+            args+=(--publish)
+          else
+            echo "Building only. Set FB_RELEASE_POSTS_ENABLED=true to post to Facebook."
+          fi
+          npx tsx run.ts "${args[@]}"
+
+      - name: Keep the post for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: facebook-post-${{ github.event.release.tag_name || inputs.tag }}
+          path: ${{ runner.temp }}/post
+          if-no-files-found: ignore
