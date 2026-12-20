@@ -2,8 +2,9 @@
 # The post builder lives in the private civilEngineering repo
 # (scripts/release-post/README.md explains the text and pictures).
 #
-# Builds the post on every release. Posts to Facebook only when the repo
-# variable FB_RELEASE_POSTS_ENABLED is "true" (or a manual run asks to).
+# Posts on every published release. To pause posting, set the repo variable
+# FB_RELEASE_POSTS_ENABLED to "false": the post is then only built and kept
+# as a run artifact.
 name: Facebook release post
 
 on:
@@ -15,7 +16,7 @@ on:
         description: Release tag, for example v2.1.2
         required: true
       publish:
-        description: Post to Facebook (needs FB_RELEASE_POSTS_ENABLED=true)
+        description: Post to Facebook (skipped while FB_RELEASE_POSTS_ENABLED is false)
         type: boolean
         default: false
 
@@ -61,10 +62,10 @@ jobs:
           FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
         run: |
           args=(--tag "$TAG" --repo-dir ../.. --releases-repo "$GITHUB_REPOSITORY" --out "$RUNNER_TEMP/post")
-          if [ "$WANT_PUBLISH" = "true" ] && [ "$ENABLED" = "true" ]; then
+          if [ "$WANT_PUBLISH" = "true" ] && [ "$ENABLED" != "false" ]; then
             args+=(--publish)
           else
-            echo "Building only. Set FB_RELEASE_POSTS_ENABLED=true to post to Facebook."
+            echo "Building only (manual run without publish, or FB_RELEASE_POSTS_ENABLED is false)."
           fi
           npx tsx run.ts "${args[@]}"
 
