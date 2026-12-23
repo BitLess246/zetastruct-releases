@@ -42,8 +42,10 @@ jobs:
         with:
           repository: BitLess246/civilEngineering
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
-          ref: main
-          fetch-depth: 0
+          # This repo's logs are public. Fetch main alone, with a depth past its
+          # whole history: fetch-depth 0 would list every private branch name.
+          ref: refs/heads/main
+          fetch-depth: 100000
           filter: blob:none
           path: source
 
