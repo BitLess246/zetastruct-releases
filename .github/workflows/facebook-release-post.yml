@@ -35,7 +35,7 @@ jobs:
   post:
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Check out the app repo
         uses: actions/checkout@v4
@@ -55,7 +55,20 @@ jobs:
 
       - name: Install the post builder
         working-directory: source/scripts/release-post
-        run: npm install --no-audit --no-fund
+        run: |
+          npm install --no-audit --no-fund
+          cd ../release-reel && npm install --no-audit --no-fund --omit=optional
+
+      # The app the pictures are taken in. Quiet: this log is public, and a build lists every file it makes.
+      # If it fails, the post still goes out with the release card alone.
+      - name: Build the app
+        continue-on-error: true
+        working-directory: source/webapp
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          npm ci --no-audit --no-fund --loglevel=error > /dev/null
+          npx vite build --logLevel error
 
       - name: Build the post (and publish when turned on)
         working-directory: source/scripts/release-post
@@ -75,6 +88,7 @@ jobs:
           else
             echo "Building only (manual run without publish, or FB_RELEASE_POSTS_ENABLED is false)."
           fi
+          export CHROME="$(command -v google-chrome || command -v chromium)"
           npx tsx run.ts "${args[@]}"
 
       - name: Keep the post for review
