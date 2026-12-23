@@ -1,5 +1,5 @@
-# Builds a short vertical reel (1080×1920, about 45 s) for each published
-# desktop release and keeps it as a run artifact for 30 days. It never posts.
+# Builds a short vertical reel (1080×1920, about 50 s) for each published
+# desktop release, recorded from the desktop app's own screens, and keeps it as a run artifact for 30 days. It never posts.
 # The pipeline lives in the private civilEngineering repo
 # (scripts/release-reel/README.md explains how the change is picked and drawn).
 name: Release reel
@@ -70,6 +70,15 @@ jobs:
           pip install --quiet kokoro-onnx soundfile
           cd source/scripts/release-reel && npm install --no-audit --no-fund --omit=optional
 
+      # The app the reel records. Quiet: this log is public, and a build lists every file it makes.
+      - name: Build the app
+        working-directory: source/webapp
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          npm ci --no-audit --no-fund --loglevel=error > /dev/null
+          npx vite build --logLevel error
+
       - name: Build the reel
         working-directory: source/scripts/release-reel
         env:
@@ -78,6 +87,7 @@ jobs:
           export CHROME="$(command -v google-chrome || command -v chromium)"
           npx tsx plan.ts --tag "$TAG"
           python3 voice.py "out/$TAG/reel.json"
+          node capture.mjs "out/$TAG"
           node render.mjs "out/$TAG"
 
       - uses: actions/upload-artifact@v4
