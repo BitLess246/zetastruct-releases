@@ -1,5 +1,8 @@
 # Builds a short vertical reel (1080×1920, about 50 s) for each published
-# desktop release, recorded from the desktop app's own screens, and keeps it as a run artifact for 30 days. It never posts.
+# desktop release, recorded from the desktop app's own screens, keeps it as a
+# run artifact for 30 days and posts it to the ZetaStruct Facebook page.
+# To pause posting, set the repo variable FB_RELEASE_POSTS_ENABLED to "false"
+# (it holds the release post too): the reel is then only built.
 # The pipeline lives in the private civilEngineering repo
 # (scripts/release-reel/README.md explains how the change is picked and drawn).
 name: Release reel
@@ -12,9 +15,17 @@ on:
       tag:
         description: Release tag, for example v2.1.2
         required: true
+      publish:
+        description: Post to Facebook (skipped while FB_RELEASE_POSTS_ENABLED is false)
+        type: boolean
+        default: false
+      confirm_not_posted:
+        description: An earlier run stopped midway and you checked the Page has no reel for this release
+        type: boolean
+        default: false
 
 permissions:
-  contents: read
+  contents: write # adds the "posted" marker to the release notes
 
 concurrency:
   group: release-reel-${{ github.event.release.tag_name || inputs.tag }}
@@ -24,7 +35,7 @@ jobs:
   reel:
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       KOKORO_DIR: ${{ github.workspace }}/kokoro
@@ -97,3 +108,22 @@ jobs:
             source/scripts/release-reel/out/${{ env.TAG }}/reel.mp4
             source/scripts/release-reel/out/${{ env.TAG }}/reel.json
           retention-days: 30
+
+      - name: Post the reel (when turned on)
+        working-directory: source/scripts/release-reel
+        env:
+          WANT_PUBLISH: ${{ github.event_name == 'release' || inputs.publish }}
+          ENABLED: ${{ vars.FB_RELEASE_POSTS_ENABLED }}
+          CONFIRM_NOT_POSTED: ${{ inputs.confirm_not_posted }}
+          GITHUB_TOKEN: ${{ github.token }}
+          FB_PAGE_ID: ${{ vars.FB_PAGE_ID }}
+          FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+        run: |
+          args=("out/$TAG" --releases-repo "$GITHUB_REPOSITORY")
+          if [ "$WANT_PUBLISH" = "true" ] && [ "$ENABLED" != "false" ]; then
+            args+=(--publish)
+            if [ "$CONFIRM_NOT_POSTED" = "true" ]; then args+=(--confirm-not-posted); fi
+          else
+            echo "Not posting (manual run without publish, or FB_RELEASE_POSTS_ENABLED is false)."
+          fi
+          npx tsx publish.ts "${args[@]}"
