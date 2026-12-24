@@ -1,8 +1,9 @@
 # Builds a short vertical reel (1080×1920, about 50 s) for each published
-# desktop release, recorded from the desktop app's own screens, keeps it as a
-# run artifact for 30 days and posts it to the ZetaStruct Facebook page.
-# To pause posting, set the repo variable FB_RELEASE_POSTS_ENABLED to "false"
-# (it holds the release post too): the reel is then only built.
+# desktop release, recorded from the desktop app's own screens, and keeps it as
+# a run artifact for 30 days. A release never posts its reel. To post one, watch
+# it first, then run this workflow by hand with its tag and the link of the run
+# that built it: that same file goes to the ZetaStruct Facebook page, not a rebuild.
+# While the repo variable FB_RELEASE_POSTS_ENABLED is "false" nothing is posted.
 # The pipeline lives in the private civilEngineering repo
 # (scripts/release-reel/README.md explains how the change is picked and drawn).
 name: Release reel
@@ -15,17 +16,17 @@ on:
       tag:
         description: Release tag, for example v2.1.2
         required: true
-      publish:
-        description: Post to Facebook (skipped while FB_RELEASE_POSTS_ENABLED is false)
-        type: boolean
-        default: false
+      approved_run:
+        description: To post a reel you have watched, paste the link of the run that built it. Leave empty to only build.
+        type: string
+        default: ''
       confirm_not_posted:
         description: An earlier run stopped midway and you checked the Page has no reel for this release
         type: boolean
         default: false
 
 permissions:
-  contents: write # adds the "posted" marker to the release notes
+  contents: read
 
 concurrency:
   group: release-reel-${{ github.event.release.tag_name || inputs.tag }}
@@ -33,7 +34,7 @@ concurrency:
 
 jobs:
   reel:
-    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    if: github.event_name == 'release' && !github.event.release.prerelease || github.event_name == 'workflow_dispatch' && inputs.approved_run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -109,21 +110,76 @@ jobs:
             source/scripts/release-reel/out/${{ env.TAG }}/reel.json
           retention-days: 30
 
-      - name: Post the reel (when turned on)
+      - name: Say how to post it
+        working-directory: source/scripts/release-reel
+        run: |
+          set -o pipefail
+          {
+            echo "### Reel for $TAG: built, not posted"
+            echo
+            echo "1. Download \`reel-$TAG\` under **Artifacts** below and watch it."
+            echo "2. To post it, open [Release reel]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/release-reel.yml), press **Run workflow**, enter \`$TAG\` and paste this link as the approved run:"
+            echo "   \`$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID\`"
+            echo
+            echo '```'
+            npx tsx publish.ts "out/$TAG"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Runs only by hand, with the run whose reel was approved. Posts that run's file.
+  post:
+    if: github.event_name == 'workflow_dispatch' && inputs.approved_run != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read # downloads the approved run's reel
+      contents: write # adds the "posted" marker to the release notes
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Get the approved reel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APPROVED_RUN: ${{ inputs.approved_run }}
+          ENABLED: ${{ vars.FB_RELEASE_POSTS_ENABLED }}
+        run: |
+          fail() { echo "::error::$1 Nothing was posted."; exit 1; }
+          [ "$ENABLED" != "false" ] || fail "FB_RELEASE_POSTS_ENABLED is false, so posting is paused."
+          # The run's number, alone or inside its link (…/actions/runs/123, with or without /job/456).
+          run="$(sed -nE 's#^[[:space:]]*(https://github\.com/[^/]+/[^/]+/actions/runs/)?([0-9]+)([/?\#].*)?[[:space:]]*$#\2#p' <<< "$APPROVED_RUN")"
+          [ -n "$run" ] || fail "The approved run is not a run link."
+          from="$(gh api "repos/$GH_REPO/actions/runs/$run" --jq '"\(.path) \(.event)"')" || fail "There is no run $run in this repo."
+          case "$from" in
+            ".github/workflows/release-reel.yml release" | ".github/workflows/release-reel.yml workflow_dispatch") ;;
+            *) fail "Run $run is not a Release reel run." ;;
+          esac
+          gh run download "$run" --name "reel-$TAG" --dir reel || fail "Run $run has no reel for $TAG (reels are kept for 30 days)."
+          [ "$(jq -r .tag reel/reel.json)" = "$TAG" ] || fail "The reel in run $run is not for $TAG."
+
+      - name: Check out the app repo
+        uses: actions/checkout@v4
+        with:
+          repository: BitLess246/civilEngineering
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          ref: refs/heads/main # main alone: this log is public
+          path: source
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install
+        run: cd source/scripts/release-reel && npm install --no-audit --no-fund --omit=optional
+
+      - name: Post the approved reel
         working-directory: source/scripts/release-reel
         env:
-          WANT_PUBLISH: ${{ github.event_name == 'release' || inputs.publish }}
-          ENABLED: ${{ vars.FB_RELEASE_POSTS_ENABLED }}
           CONFIRM_NOT_POSTED: ${{ inputs.confirm_not_posted }}
           GITHUB_TOKEN: ${{ github.token }}
           FB_PAGE_ID: ${{ vars.FB_PAGE_ID }}
           FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
         run: |
-          args=("out/$TAG" --releases-repo "$GITHUB_REPOSITORY")
-          if [ "$WANT_PUBLISH" = "true" ] && [ "$ENABLED" != "false" ]; then
-            args+=(--publish)
-            if [ "$CONFIRM_NOT_POSTED" = "true" ]; then args+=(--confirm-not-posted); fi
-          else
-            echo "Not posting (manual run without publish, or FB_RELEASE_POSTS_ENABLED is false)."
-          fi
+          args=("$GITHUB_WORKSPACE/reel" --releases-repo "$GITHUB_REPOSITORY" --publish)
+          if [ "$CONFIRM_NOT_POSTED" = "true" ]; then args+=(--confirm-not-posted); fi
           npx tsx publish.ts "${args[@]}"
